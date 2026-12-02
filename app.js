@@ -204,7 +204,9 @@ function tampilkan() {
         layarPerpustakaan();
         judulKecil = 'Perpustakaan Motif';
     }
-    else if (layar === 'b' || layar === 'c' || layar === 'd')
+    else if (layar === 'c')
+        judulKecil = layarGame(kode);
+    else if (layar === 'b' || layar === 'd')
         judulKecil = layarSegera(layar);
     else if (layar === 'tentang') {
         layarTentang();
@@ -234,7 +236,7 @@ function kembali() {
     if (sudahPindahLayar)
         history.back();
     else
-        location.replace(layar === 'motif' && kode ? '#/motif' : '#/beranda');
+        location.replace(layar === 'motif' && kode ? '#/motif' : layar === 'c' && kode ? '#/c' : '#/beranda');
 }
 /* ------------------------------------------------------------------ BERANDA */
 function layarBeranda() {
@@ -281,7 +283,7 @@ function layarBeranda() {
       <h2 class="judul-bagian">Jelajahi</h2>
       <nav class="menu" aria-label="Menu utama">
         <a class="kartu" href="#/motif"><span class="ikon-bulat">${ikon('buku')}</span><b>Perpustakaan Motif</b><small>${DATA.entri.length} motif tersimpan</small></a>
-        <a class="kartu dikunci" href="#/c">${gembok}<span class="ikon-bulat">${ikon('bintang')}</span><b>Game Tebak Motif</b><small>Tebak dan susun motif</small></a>
+        <a class="kartu" href="#/c"><span class="ikon-bulat">${ikon('bintang')}</span><b>Game Tebak Motif</b><small>Tebak dan susun motif</small></a>
         <a class="kartu dikunci" href="#/b">${gembok}<span class="ikon-bulat">${ikon('toko')}</span><b>Katalog Perajin</b><small>${p ? p + ' perajin' : 'Kenali perajin & karyanya'}</small></a>
         <a class="kartu dikunci" href="#/d">${gembok}<span class="ikon-bulat">${ikon('mik')}</span><b>Misi Wawancara</b><small>Bertanya ke perajin</small></a>
       </nav>
@@ -521,6 +523,311 @@ function tutupPenampil() {
 $('#penampil').addEventListener('click', tutupPenampil);
 document.addEventListener('keydown', ev => { if (ev.key === 'Escape')
     tutupPenampil(); });
+/* ------------------------------------------------------------------ MODUL C: GAME TEBAK & SUSUN MOTIF
+   Dua permainan:
+     - Tebak Motif : 10 soal. Foto → pilih nama, atau ciri → pilih foto.
+     - Susun Motif : foto motif dipotong 3×3 dan diacak; tukar kepingan sampai utuh.
+   Soal ADAPTIF (rumus proposal):  P(i) = w_i / Σ w_j ,  w_i = 1 + 2 × (1 − a_i)
+     a_i = proporsi jawaban benar pada motif i dalam 5 percobaan terakhir (belum pernah = 0).
+     → motif yang sering salah lebih sering muncul.
+   Skor & lencana HANYA disimpan di HP ini (localStorage). Tidak ada yang dikirim. */
+const KUNCI_GAME = 'woodtech-game-v1';
+const JUMLAH_SOAL = 10;
+const BATAS_RIWAYAT = 5;
+const GAME_KOSONG = { riwayat: {}, lencana: [], terbaik: 0, ronde: 0, susun: 0, beruntun: 0, pernahBenar: [] };
+function bacaGame() {
+    try {
+        const s = JSON.parse(localStorage.getItem(KUNCI_GAME) || 'null');
+        return { ...GAME_KOSONG, ...(s || {}) };
+    }
+    catch {
+        return { ...GAME_KOSONG, riwayat: {}, lencana: [], pernahBenar: [] };
+    }
+}
+function simpanGame(g) {
+    try {
+        localStorage.setItem(KUNCI_GAME, JSON.stringify(g));
+    }
+    catch { /* mode penyamaran: skor tidak tersimpan */ }
+}
+const LENCANA = [
+    ['pertama', 'Langkah Pertama', 'Jawab benar untuk pertama kali'],
+    ['beruntun5', 'Mata Jeli', '5 jawaban benar berturut-turut'],
+    ['sempurna', 'Sempurna', 'Skor 100 dalam satu ronde Tebak'],
+    ['tekun', 'Rajin Berlatih', 'Selesaikan 5 ronde Tebak'],
+    ['penyusun', 'Penyusun Ulung', 'Selesaikan 5 Susun Motif'],
+    ['kenal', 'Kenal Semua', 'Pernah menjawab benar setiap motif'],
+];
+/** Motif yang bisa dimainkan = yang punya minimal satu foto. */
+function motifGame() { return DATA.entri.filter(e => fotoUtama(e)); }
+/** a_i: proporsi benar dalam 5 percobaan terakhir (belum pernah dicoba = 0). */
+function akurasi(g, kode) {
+    const r = g.riwayat[kode] || [];
+    return r.length ? r.reduce((a, b) => a + b, 0) / r.length : 0;
+}
+/** Pilih motif secara acak berbobot: P(i) = w_i / Σ w_j, w_i = 1 + 2 × (1 − a_i). */
+function pilihAdaptif(daftar, g, hindari) {
+    const calon = daftar.length > 1 && hindari ? daftar.filter(e => e.kode !== hindari) : daftar;
+    const bobot = calon.map(e => 1 + 2 * (1 - akurasi(g, e.kode)));
+    let acak = Math.random() * bobot.reduce((a, b) => a + b, 0);
+    for (let i = 0; i < calon.length; i++) {
+        acak -= bobot[i];
+        if (acak <= 0)
+            return calon[i];
+    }
+    return calon[calon.length - 1];
+}
+function acakUrutan(a) {
+    const b = a.slice();
+    for (let i = b.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [b[i], b[j]] = [b[j], b[i]];
+    }
+    return b;
+}
+function fotoAcak(e) {
+    const ada = URUTAN_SUDUT.map(s => e.foto?.[s]).filter((f) => !!f);
+    return ada[Math.floor(Math.random() * ada.length)];
+}
+/** Catat satu jawaban; kembalikan lencana yang BARU didapat. */
+function catatJawaban(g, kode, benar) {
+    const r = (g.riwayat[kode] || []).concat(benar ? 1 : 0).slice(-BATAS_RIWAYAT);
+    g.riwayat[kode] = r;
+    g.beruntun = benar ? g.beruntun + 1 : 0;
+    if (benar && !g.pernahBenar.includes(kode))
+        g.pernahBenar.push(kode);
+    return periksaLencana(g);
+}
+function periksaLencana(g, skorRonde) {
+    const baru = [];
+    const beri = (k, syarat) => { if (syarat && !g.lencana.includes(k)) {
+        g.lencana.push(k);
+        baru.push(k);
+    } };
+    const semuaKode = motifGame().map(e => e.kode);
+    beri('pertama', g.pernahBenar.length > 0);
+    beri('beruntun5', g.beruntun >= 5);
+    beri('sempurna', skorRonde === 100);
+    beri('tekun', g.ronde >= 5);
+    beri('penyusun', g.susun >= 5);
+    beri('kenal', semuaKode.length >= 3 && semuaKode.every(k => g.pernahBenar.includes(k)));
+    return baru;
+}
+function namaLencana(k) { return LENCANA.find(l => l[0] === k)?.[1] ?? k; }
+function kabarLencana(baru) {
+    return baru.length ? `<p class="lencana-baru">${ikon('bintang')} Lencana baru: <b>${baru.map(namaLencana).map(aman).join(', ')}</b></p>` : '';
+}
+function layarGame(mode) {
+    isi.dataset.layar = 'game';
+    const daftar = motifGame();
+    if (daftar.length < 2) {
+        isi.innerHTML = `<section class="segera"><span class="ikon-besar">${ikon('bintang')}</span>
+      <h1>Game Tebak & Susun Motif</h1>
+      <p>Game butuh minimal 2 motif yang sudah berfoto. Sekarang baru ada ${daftar.length}.</p>
+      <a class="tombol" href="#/motif">Buka Perpustakaan Motif</a></section>`;
+        return 'Game Tebak & Susun';
+    }
+    if (mode === 'tebak') {
+        mulaiTebak(daftar);
+        return 'Tebak Motif';
+    }
+    if (mode === 'susun') {
+        mulaiSusun(daftar);
+        return 'Susun Motif';
+    }
+    const g = bacaGame();
+    isi.innerHTML = `
+    <section class="game-sambut">
+      <span class="ikon-besar">${ikon('bintang')}</span>
+      <h1>Game Tebak & Susun Motif</h1>
+      <p>Soal menyesuaikan kemampuanmu: motif yang sering salah akan lebih sering muncul.</p>
+    </section>
+    <nav class="menu game-pilih" aria-label="Pilih permainan">
+      <a class="kartu" href="#/c/tebak"><span class="ikon-bulat">${ikon('cari')}</span><b>Tebak Motif</b><small>10 soal · foto & ciri</small></a>
+      <a class="kartu" href="#/c/susun"><span class="ikon-bulat">${ikon('bintang')}</span><b>Susun Motif</b><small>Susun kepingan jadi motif utuh</small></a>
+    </nav>
+    <section>
+      <h2 class="judul-bagian">Catatanmu</h2>
+      <div class="angka-angka">
+        <div><b>${g.terbaik}</b><small>Skor terbaik</small></div>
+        <div><b>${g.ronde}</b><small>Ronde tebak</small></div>
+        <div><b>${g.susun}</b><small>Motif disusun</small></div>
+      </div>
+    </section>
+    <section>
+      <h2 class="judul-bagian">Lencana (${g.lencana.length}/${LENCANA.length})</h2>
+      <ul class="daftar-lencana">${LENCANA.map(([k, nama, cara]) => `
+        <li class="${g.lencana.includes(k) ? 'dapat' : ''}">
+          <span class="ikon-bulat">${ikon(g.lencana.includes(k) ? 'bintang' : 'gembok')}</span>
+          <span><b>${nama}</b><small>${cara}</small></span>
+        </li>`).join('')}</ul>
+    </section>
+    <p class="catatan-kecil">Skor dan lencana hanya disimpan di HP ini. Tidak ada akun dan tidak ada data yang dikirim.</p>`;
+    return 'Game Tebak & Susun';
+}
+function buatSoal(daftar, g, sebelumnya) {
+    const motif = pilihAdaptif(daftar, g, sebelumnya);
+    const pengecoh = acakUrutan(daftar.filter(e => e.kode !== motif.kode)).slice(0, 3);
+    const pilihan = acakUrutan([motif, ...pengecoh]);
+    // Soal "ciri → foto" hanya kalau motif punya ciri yang tercatat; selebihnya "foto → nama"
+    const ciri = (motif.ciri || []).filter(Boolean);
+    const jenis = ciri.length && Math.random() < 0.4 ? 'ciri' : 'foto';
+    return { motif, jenis, pilihan, foto: fotoAcak(motif), petunjuk: jenis === 'ciri' ? ciri.join(' · ') : '' };
+}
+function mulaiTebak(daftar) {
+    const g = bacaGame();
+    let nomor = 0, benar = 0, sebelumnya;
+    const lencanaBaru = [];
+    const tampilSoal = () => {
+        const s = buatSoal(daftar, g, sebelumnya);
+        sebelumnya = s.motif.kode;
+        isi.innerHTML = `
+      <div class="game-kepala"><span>Soal ${nomor + 1}/${JUMLAH_SOAL}</span><span>Skor ${benar * 10}</span></div>
+      <div class="game-jalur"><span id="jalur"></span></div>
+      ${s.jenis === 'foto' ? `
+        <figure class="soal-foto"><img src="${aman(s.foto)}" alt="Foto motif yang harus ditebak"></figure>
+        <h1 class="soal-tanya">Motif apakah ini?</h1>
+        <div class="jawab-teks">${s.pilihan.map(e => `<button type="button" class="jawab" data-kode="${aman(e.kode)}">${aman(judul(e))}</button>`).join('')}</div>`
+            : `
+        <h1 class="soal-tanya">Motif mana yang punya ciri ini?</h1>
+        <p class="soal-petunjuk">${aman(s.petunjuk)}</p>
+        <div class="jawab-foto">${s.pilihan.map(e => `<button type="button" class="jawab" data-kode="${aman(e.kode)}" aria-label="${aman(judul(e))}">
+             <img src="${aman(fotoUtama(e) || '')}" alt=""></button>`).join('')}</div>`}
+      <div id="umpan" class="umpan" aria-live="polite"></div>`;
+        $('#jalur').style.width = `${(nomor / JUMLAH_SOAL) * 100}%`;
+        semua('.jawab', isi).forEach(b => b.addEventListener('click', () => {
+            const tepat = b.dataset.kode === s.motif.kode;
+            if (tepat)
+                benar++;
+            lencanaBaru.push(...catatJawaban(g, s.motif.kode, tepat));
+            simpanGame(g);
+            semua('.jawab', isi).forEach(x => {
+                x.disabled = true;
+                if (x.dataset.kode === s.motif.kode)
+                    x.classList.add('benar');
+                else if (x === b)
+                    x.classList.add('salah');
+            });
+            const ciri = (s.motif.ciri || []).slice(0, 2).join(' · ');
+            $('#umpan').innerHTML = `
+        <p class="${tepat ? 'kabar-benar' : 'kabar-salah'}">${tepat ? 'Benar! +10' : `Belum tepat. Jawabannya <b>${aman(judul(s.motif))}</b>.`}</p>
+        ${!tepat && ciri ? `<p class="redup">Ciri: ${aman(ciri)}</p>` : ''}
+        <button type="button" class="tombol" id="lanjut">${nomor + 1 < JUMLAH_SOAL ? 'Soal berikutnya' : 'Lihat hasil'}</button>`;
+            $('#lanjut').addEventListener('click', () => { nomor++; if (nomor < JUMLAH_SOAL)
+                tampilSoal();
+            else
+                selesai(); });
+            $('#lanjut').focus();
+        }));
+    };
+    const selesai = () => {
+        const skor = benar * 10;
+        g.ronde++;
+        g.terbaik = Math.max(g.terbaik, skor);
+        lencanaBaru.push(...periksaLencana(g, skor));
+        simpanGame(g);
+        const pesan = skor >= 80 ? 'Hebat! Kamu sudah mengenal motif-motif ini.'
+            : skor >= 50 ? 'Bagus! Motif yang salah akan lebih sering muncul supaya kamu makin hafal.'
+                : 'Tidak apa-apa. Lihat lagi Perpustakaan Motif, lalu coba lagi.';
+        isi.innerHTML = `
+      <section class="game-hasil">
+        <p class="label-kecil">Hasil ronde</p>
+        <p class="skor-besar">${skor}</p>
+        <p>${benar} dari ${JUMLAH_SOAL} benar. ${pesan}</p>
+        ${kabarLencana(lencanaBaru)}
+        <div class="tombol-baris">
+          <a class="tombol" href="#/c">Kembali ke Game</a>
+          <button type="button" class="tombol kedua" id="ulang">Main lagi</button>
+        </div>
+        <a href="#/motif">Pelajari motif di Perpustakaan ›</a>
+      </section>`;
+        $('#ulang').addEventListener('click', () => mulaiTebak(daftar));
+    };
+    tampilSoal();
+}
+/* ---------- Susun Motif ---------- */
+const SISI_KEPING = 3; // 3 × 3 kepingan
+function mulaiSusun(daftar) {
+    const g = bacaGame();
+    const motif = pilihAdaptif(daftar, g);
+    const foto = motif.foto?.depan || fotoUtama(motif) || '';
+    const n = SISI_KEPING * SISI_KEPING;
+    // urutan[i] = nomor kepingan asli yang sekarang berada di kotak i
+    let urutan = acakUrutan([...Array(n).keys()]);
+    while (urutan.every((v, i) => v === i))
+        urutan = acakUrutan(urutan);
+    let terpilih = null, langkah = 0, selesai = false;
+    isi.innerHTML = `
+    <div class="game-kepala"><span>Susun Motif</span><span id="langkah">0 tukar</span></div>
+    <h1 class="soal-tanya">Susun kepingan sampai motifnya utuh</h1>
+    <p class="redup tengah">Ketuk dua kepingan untuk menukar tempatnya.</p>
+    <div class="papan-susun" id="papan" role="grid" aria-label="Papan susun motif"></div>
+    <div id="umpan" class="umpan" aria-live="polite">
+      <div class="tombol-baris">
+        <button type="button" class="tombol kedua" id="lihat">Intip foto utuh</button>
+        <button type="button" class="tombol kedua" id="menyerah">Menyerah</button>
+      </div>
+    </div>`;
+    const papan = $('#papan');
+    // Ukuran papan mengikuti perbandingan foto, supaya kepingan tidak gepeng
+    const gambar = new Image();
+    gambar.onload = () => { papan.style.aspectRatio = `${gambar.naturalWidth} / ${gambar.naturalHeight}`; };
+    gambar.src = foto;
+    const gambarPapan = () => {
+        papan.replaceChildren(...urutan.map((asli, kotak) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'keping' + (terpilih === kotak ? ' dipilih' : '') + (selesai ? ' tuntas' : '');
+            b.setAttribute('aria-label', `Kepingan ${kotak + 1}`);
+            b.style.backgroundImage = `url("${foto}")`;
+            const x = (asli % SISI_KEPING) / (SISI_KEPING - 1) * 100, y = Math.floor(asli / SISI_KEPING) / (SISI_KEPING - 1) * 100;
+            b.style.backgroundPosition = `${x}% ${y}%`;
+            b.disabled = selesai;
+            b.addEventListener('click', () => ketuk(kotak));
+            return b;
+        }));
+    };
+    const akhiri = (berhasil) => {
+        selesai = true;
+        if (berhasil)
+            g.susun++;
+        const baru = catatJawaban(g, motif.kode, berhasil);
+        simpanGame(g);
+        if (!berhasil)
+            urutan = [...Array(n).keys()];
+        gambarPapan();
+        $('#umpan').innerHTML = `
+      <p class="${berhasil ? 'kabar-benar' : 'kabar-salah'}">${berhasil ? `Utuh! Selesai dalam ${langkah} tukar.` : 'Ini susunan yang benar.'}</p>
+      <p>Motif ini: <b>${aman(judul(motif))}</b>${namaIndonesia(motif) ? ` (${aman(namaIndonesia(motif))})` : ''}</p>
+      ${kabarLencana(baru)}
+      <div class="tombol-baris">
+        <button type="button" class="tombol" id="ulang">Susun motif lain</button>
+        <a class="tombol kedua" href="#/motif/${encodeURIComponent(motif.kode)}">Lihat motif</a>
+      </div>`;
+        $('#ulang').addEventListener('click', () => mulaiSusun(daftar));
+    };
+    const ketuk = (kotak) => {
+        if (selesai)
+            return;
+        if (terpilih === null) {
+            terpilih = kotak;
+            gambarPapan();
+            return;
+        }
+        if (terpilih !== kotak) {
+            [urutan[terpilih], urutan[kotak]] = [urutan[kotak], urutan[terpilih]];
+            langkah++;
+            $('#langkah').textContent = `${langkah} tukar`;
+        }
+        terpilih = null;
+        gambarPapan();
+        if (urutan.every((v, i) => v === i))
+            akhiri(true);
+    };
+    gambarPapan();
+    $('#lihat').addEventListener('click', () => bukaPenampil(foto, 'Bentuk utuh motif yang sedang disusun'));
+    $('#menyerah').addEventListener('click', () => akhiri(false));
+}
 /* ------------------------------------------------------------------ modul berikutnya & tentang */
 function layarSegera(huruf) {
     isi.dataset.layar = 'segera';
